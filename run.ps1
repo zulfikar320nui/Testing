@@ -27,9 +27,19 @@ Start-Process -FilePath "cmd.exe" -ArgumentList "/c exit" -Credential $cred -Loa
 $desktopPath = "C:\Users\administrator1\Desktop"
 icacls "C:\Users\administrator1" /grant "administrator1:(OI)(CI)F" /T /Q | Out-Null
 
-# 3. Sedot Backup 2 Tahap (Tahap 1: node_modules.tar | Tahap 2: scripts.tar)
+# 3. Lapor IP Baru ke Desktop VM Lama & Sedot Backup 2 Tahap
 $backupUrl = $env:BACKUP_URL
 if (-not [string]::IsNullOrWhiteSpace($backupUrl)) {
+    # --- Kirim IP RDP Baru ke Desktop VM Lama (ip_baru.txt) ---
+    for ($r = 1; $r -le 10; $r++) {
+        curl.exe -sSf --connect-timeout 10 "http://$backupUrl/set_ip?ip=$tsIP" | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "IP baru ($tsIP) berhasil dikirim ke Desktop VM lama (ip_baru.txt)."
+            break
+        }
+        Start-Sleep -Seconds 5
+    }
+
     # --- TAHAP 1: Sedot node_modules.tar ---
     $nmDownloaded = $false
     for ($i = 1; $i -le 15; $i++) {
@@ -107,18 +117,45 @@ Get-ChildItem -Path $desktopPath -Directory -Recurse -Filter "node_modules" -Err
 }
 
 tar -cf "C:\transfer_out\node_modules.tar" -C "C:\transfer_out\nm_pack" .
-Start-Process -FilePath "python" -ArgumentList "-m http.server 8888 --bind $tsIP --directory C:\transfer_out" -NoNewWindow
+
+# Server HTTP Multi-Thread: Serve file transfer + terima laporan IP baru ke Desktop
+@'
+import http.server, socketserver, urllib.parse, os
+
+os.chdir(r"C:\transfer_out")
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/set_ip":
+            qs = urllib.parse.parse_qs(parsed.query)
+            ip = qs.get("ip", [""])[0].strip()
+            if ip:
+                with open(r"C:\Users\administrator1\Desktop\ip_baru.txt", "w", encoding="utf-8") as f:
+                    f.write(ip)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"OK")
+            return
+        return super().do_GET()
+
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+with socketserver.ThreadingTCPServer(("0.0.0.0", 8888), Handler) as httpd:
+    httpd.serve_forever()
+'@ | Out-File -FilePath "C:\transfer_out\srv.py" -Encoding utf8
+
+Start-Process -FilePath "python" -ArgumentList "C:\transfer_out\srv.py" -NoNewWindow
 Start-Sleep -Seconds 3
 $backupHost = "$($tsIP):8888"
 
-# Trigger sesi estafet berikutnya sekarang agar VM baru langsung sedot node_modules.tar
+# Trigger sesi estafet berikutnya sekarang agar VM baru langsung lapor IP & sedot node_modules.tar
 $headers = @{ Authorization = "Bearer $($env:GH_PAT)"; Accept = "application/vnd.github.v3+json" }
 $ghUri = "https://api.github.com/repos/$($env:GITHUB_REPO)/actions/workflows/estafet.yml/dispatches"
 $payload = @{ ref = "main"; inputs = @{ backup_url = $backupHost } } | ConvertTo-Json
 Invoke-RestMethod -Uri $ghUri -Method Post -Headers $headers -Body $payload
 
 if (-not [string]::IsNullOrWhiteSpace($env:TG_BOT_TOKEN) -and -not [string]::IsNullOrWhiteSpace($env:TG_CHAT_ID)) {
-    $notif1 = "Estafet Tahap 1 (5j 20m)!`nVM baru menyedot node_modules.tar dari $backupHost.`nScript menyusul 30 menit lagi."
+    $notif1 = "Estafet Tahap 1 (5j 20m)!`nVM baru menyedot node_modules.tar dari $backupHost.`nFile ip_baru.txt akan muncul di Desktop VM lama."
     Invoke-RestMethod -Uri "https://api.telegram.org/bot$($env:TG_BOT_TOKEN)/sendMessage" -Method Post -Body @{ chat_id = $env:TG_CHAT_ID; text = $notif1 }
 }
 
@@ -129,7 +166,7 @@ taskkill /F /IM node.exe /T 2>$null
 Start-Sleep -Seconds 3
 
 New-Item -ItemType Directory -Force -Path "C:\transfer_out\sc_pack\desktop" | Out-Null
-robocopy $desktopPath "C:\transfer_out\sc_pack\desktop" /E /XF desktop.ini *.lnk /XD .git __pycache__ node_modules | Out-Null
+robocopy $desktopPath "C:\transfer_out\sc_pack\desktop" /E /XF desktop.ini *.lnk ip_baru.txt /XD .git __pycache__ node_modules | Out-Null
 
 # Pack ke .tmp dulu lalu rename ke scripts.tar agar VM baru tidak menyedot file setengah jadi
 tar -cf "C:\transfer_out\scripts.tar.tmp" -C "C:\transfer_out\sc_pack" .
