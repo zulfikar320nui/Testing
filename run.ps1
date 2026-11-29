@@ -60,7 +60,7 @@ if (-not [string]::IsNullOrWhiteSpace($backupUrl)) {
             robocopy "C:\restore_nm\desktop" $desktopPath /E /NFL /NDL /NJH /NJS | Out-Null
         }
         Remove-Item "C:\restore_nm" -Recurse -Force
-        Write-Host "[Tahap 1] node_modules.tar selesai di-restore! Menunggu VM lama masuk menit ke-5 jam 50 menit untuk scripts.tar..."
+        Write-Host "[Tahap 1] node_modules.tar selesai di-restore! Menunggu VM lama masuk menit ke-5 jam 40 menit untuk scripts.tar..."
     }
 
     # --- TAHAP 2: Tunggu & Sedot scripts.tar (polling tiap 15 detik hingga 35 menit) ---
@@ -104,8 +104,8 @@ if (-not [string]::IsNullOrWhiteSpace($env:TG_BOT_TOKEN) -and -not [string]::IsN
     Invoke-RestMethod -Uri "https://api.telegram.org/bot$($env:TG_BOT_TOKEN)/sendMessage" -Method Post -Body @{ chat_id = $env:TG_CHAT_ID; text = $msg }
 }
 
-# 6. Tunggu 320 menit (5 jam 20 menit) -> Masuk TAHAP 1 Estafet
-Start-Sleep -Seconds (320 * 60)
+# 6. Tunggu 310 menit (5 jam 10 menit) -> Masuk TAHAP 1 Estafet
+Start-Sleep -Seconds (310 * 60)
 
 New-Item -ItemType Directory -Force -Path "C:\transfer_out\nm_pack\desktop" | Out-Null
 "ready" | Out-File "C:\transfer_out\nm_pack\nm_marker.txt"
@@ -118,7 +118,6 @@ Get-ChildItem -Path $desktopPath -Directory -Recurse -Filter "node_modules" -Err
 
 tar -cf "C:\transfer_out\node_modules.tar" -C "C:\transfer_out\nm_pack" .
 
-# Server HTTP Multi-Thread: Serve file transfer + terima laporan IP baru ke Desktop
 @'
 import http.server, socketserver, urllib.parse, os
 
@@ -148,18 +147,17 @@ Start-Process -FilePath "python" -ArgumentList "C:\transfer_out\srv.py" -NoNewWi
 Start-Sleep -Seconds 3
 $backupHost = "$($tsIP):8888"
 
-# Trigger sesi estafet berikutnya sekarang agar VM baru langsung lapor IP & sedot node_modules.tar
 $headers = @{ Authorization = "Bearer $($env:GH_PAT)"; Accept = "application/vnd.github.v3+json" }
 $ghUri = "https://api.github.com/repos/$($env:GITHUB_REPO)/actions/workflows/estafet.yml/dispatches"
 $payload = @{ ref = "main"; inputs = @{ backup_url = $backupHost } } | ConvertTo-Json
 Invoke-RestMethod -Uri $ghUri -Method Post -Headers $headers -Body $payload
 
 if (-not [string]::IsNullOrWhiteSpace($env:TG_BOT_TOKEN) -and -not [string]::IsNullOrWhiteSpace($env:TG_CHAT_ID)) {
-    $notif1 = "Estafet Tahap 1 (5j 20m)!`nVM baru menyedot node_modules.tar dari $backupHost.`nFile ip_baru.txt akan muncul di Desktop VM lama."
+    $notif1 = "Estafet Tahap 1 (5j 10m)!`nVM baru menyedot node_modules.tar dari $backupHost.`nFile ip_baru.txt akan muncul di Desktop VM lama."
     Invoke-RestMethod -Uri "https://api.telegram.org/bot$($env:TG_BOT_TOKEN)/sendMessage" -Method Post -Body @{ chat_id = $env:TG_CHAT_ID; text = $notif1 }
 }
 
-# 7. Tunggu 30 menit lagi (Total 350 menit = 5 jam 50 menit) -> Masuk TAHAP 2 Estafet
+# 7. Tunggu 30 menit lagi (Total 340 menit = 5 jam 40 menit) -> Masuk TAHAP 2 Estafet
 Start-Sleep -Seconds (30 * 60)
 
 taskkill /F /IM node.exe /T 2>$null
@@ -168,12 +166,11 @@ Start-Sleep -Seconds 3
 New-Item -ItemType Directory -Force -Path "C:\transfer_out\sc_pack\desktop" | Out-Null
 robocopy $desktopPath "C:\transfer_out\sc_pack\desktop" /E /XF desktop.ini *.lnk ip_baru.txt /XD .git __pycache__ node_modules | Out-Null
 
-# Pack ke .tmp dulu lalu rename ke scripts.tar agar VM baru tidak menyedot file setengah jadi
 tar -cf "C:\transfer_out\scripts.tar.tmp" -C "C:\transfer_out\sc_pack" .
 Rename-Item -Path "C:\transfer_out\scripts.tar.tmp" -NewName "scripts.tar" -Force
 
 if (-not [string]::IsNullOrWhiteSpace($env:TG_BOT_TOKEN) -and -not [string]::IsNullOrWhiteSpace($env:TG_CHAT_ID)) {
-    $notif2 = "Estafet Tahap 2 (5j 50m)!`nscripts.tar (tanpa node_modules) siap disedot VM baru."
+    $notif2 = "Estafet Tahap 2 (5j 40m)!`nscripts.tar (tanpa node_modules) siap disedot VM baru."
     Invoke-RestMethod -Uri "https://api.telegram.org/bot$($env:TG_BOT_TOKEN)/sendMessage" -Method Post -Body @{ chat_id = $env:TG_CHAT_ID; text = $notif2 }
 }
 
