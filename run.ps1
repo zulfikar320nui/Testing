@@ -27,47 +27,55 @@ Start-Process -FilePath "cmd.exe" -ArgumentList "/c exit" -Credential $cred -Loa
 $desktopPath = "C:\Users\administrator1\Desktop"
 icacls "C:\Users\administrator1" /grant "administrator1:(OI)(CI)F" /T /Q | Out-Null
 
-# 3. Sedot & Restore Backup TAR via P2P Tailscale dengan curl.exe + Retry
+# 3. Sedot Backup 2 Tahap (Tahap 1: node_modules.tar | Tahap 2: scripts.tar)
 $backupUrl = $env:BACKUP_URL
 if (-not [string]::IsNullOrWhiteSpace($backupUrl)) {
-    $downloaded = $false
-    for ($i = 1; $i -le 5; $i++) {
-        Write-Host "Percobaan ke-$i menyedot backup.tar dari http://$backupUrl/backup.tar ..."
-        curl.exe -sSf --connect-timeout 15 --max-time 300 "http://$backupUrl/backup.tar" -o "C:\backup_in.tar"
-        if ($LASTEXITCODE -eq 0 -and (Test-Path "C:\backup_in.tar")) {
-            $downloaded = $true
+    # --- TAHAP 1: Sedot node_modules.tar ---
+    $nmDownloaded = $false
+    for ($i = 1; $i -le 15; $i++) {
+        Write-Host "[Tahap 1] Percobaan ke-$i menyedot node_modules.tar dari http://$backupUrl/node_modules.tar ..."
+        curl.exe -sSf --connect-timeout 15 --max-time 600 "http://$backupUrl/node_modules.tar" -o "C:\nm_in.tar"
+        if ($LASTEXITCODE -eq 0 -and (Test-Path "C:\nm_in.tar")) {
+            $nmDownloaded = $true
             break
         }
-        Write-Host "Percobaan ke-$i gagal, mengulang dalam 10 detik..."
         Start-Sleep -Seconds 10
     }
 
-    if ($downloaded) {
-        try {
-            New-Item -ItemType Directory -Force -Path "C:\restore_temp" | Out-Null
-            tar -xf "C:\backup_in.tar" -C "C:\restore_temp"
-            Remove-Item "C:\backup_in.tar" -Force
-
-            if (Test-Path "C:\restore_temp\desktop") {
-                robocopy "C:\restore_temp\desktop" $desktopPath /E /NFL /NDL /NJH /NJS | Out-Null
-            }
-            if (Test-Path "C:\restore_temp\extra_1") {
-                New-Item -ItemType Directory -Force -Path "C:\Users\administrator1\AppData\Roaming\NamaAplikasi" | Out-Null
-                robocopy "C:\restore_temp\extra_1" "C:\Users\administrator1\AppData\Roaming\NamaAplikasi" /E /NFL /NDL /NJH /NJS | Out-Null
-            }
-            if (Test-Path "C:\restore_temp\extra_2") {
-                New-Item -ItemType Directory -Force -Path "C:\ProgramData\NamaFolder" | Out-Null
-                robocopy "C:\restore_temp\extra_2" "C:\ProgramData\NamaFolder" /E /NFL /NDL /NJH /NJS | Out-Null
-            }
-
-            Remove-Item "C:\restore_temp" -Recurse -Force
-            icacls "C:\Users\administrator1" /grant "administrator1:(OI)(CI)F" /T /Q | Out-Null
-            Write-Host "Backup TAR berhasil di-restore!"
-        } catch {
-            Write-Host "Gagal ekstrak backup.tar: $($_.Exception.Message)"
+    if ($nmDownloaded) {
+        New-Item -ItemType Directory -Force -Path "C:\restore_nm" | Out-Null
+        tar -xf "C:\nm_in.tar" -C "C:\restore_nm"
+        Remove-Item "C:\nm_in.tar" -Force
+        if (Test-Path "C:\restore_nm\desktop") {
+            robocopy "C:\restore_nm\desktop" $desktopPath /E /NFL /NDL /NJH /NJS | Out-Null
         }
+        Remove-Item "C:\restore_nm" -Recurse -Force
+        Write-Host "[Tahap 1] node_modules.tar selesai di-restore! Menunggu VM lama masuk menit ke-5 jam 50 menit untuk scripts.tar..."
+    }
+
+    # --- TAHAP 2: Tunggu & Sedot scripts.tar (polling tiap 15 detik hingga 35 menit) ---
+    $scDownloaded = $false
+    for ($j = 1; $j -le 140; $j++) {
+        curl.exe -sSf --connect-timeout 10 --max-time 180 "http://$backupUrl/scripts.tar" -o "C:\scripts_in.tar" 2>$null
+        if ($LASTEXITCODE -eq 0 -and (Test-Path "C:\scripts_in.tar")) {
+            $scDownloaded = $true
+            break
+        }
+        Start-Sleep -Seconds 15
+    }
+
+    if ($scDownloaded) {
+        New-Item -ItemType Directory -Force -Path "C:\restore_sc" | Out-Null
+        tar -xf "C:\scripts_in.tar" -C "C:\restore_sc"
+        Remove-Item "C:\scripts_in.tar" -Force
+        if (Test-Path "C:\restore_sc\desktop") {
+            robocopy "C:\restore_sc\desktop" $desktopPath /E /NFL /NDL /NJH /NJS | Out-Null
+        }
+        Remove-Item "C:\restore_sc" -Recurse -Force
+        icacls "C:\Users\administrator1" /grant "administrator1:(OI)(CI)F" /T /Q | Out-Null
+        Write-Host "[Tahap 2] scripts.tar berhasil di-restore!"
     } else {
-        Write-Host "PERINGATAN: Gagal mengunduh backup.tar setelah 5 percobaan!"
+        Write-Host "PERINGATAN: scripts.tar tidak kunjung muncul setelah 35 menit."
     }
 }
 
@@ -77,70 +85,61 @@ if (Test-Path $startScript) {
     schtasks.exe /Create /TN "AutoStartDesktop" /TR "cmd.exe /c `"$startScript`"" /SC ONCE /ST 00:00 /RU "administrator1" /RP "$env:RDP_PASSWORD" /RL HIGHEST /F
     schtasks.exe /Run /TN "AutoStartDesktop"
     Write-Host "start.bat berhasil dijalankan dalam mode Administrator (HIGHEST)."
-} else {
-    Write-Host "File start.bat tidak ditemukan, melewati auto-start."
 }
 
-# 5. Tampilkan Info Koneksi di Log & Telegram
-Write-Host "========================================"
-Write-Host "RDP TAILSCALE AKTIF!"
-Write-Host "IP Host : $tsIP"
-Write-Host "User    : administrator1"
-Write-Host "========================================"
-
+# 5. Kirim Info RDP ke Telegram
+Write-Host "RDP TAILSCALE AKTIF! IP: $tsIP | User: administrator1"
 if (-not [string]::IsNullOrWhiteSpace($env:TG_BOT_TOKEN) -and -not [string]::IsNullOrWhiteSpace($env:TG_CHAT_ID)) {
     $msg = "RDP Tailscale Aktif!`nIP: $tsIP`nUser: administrator1`nPass: $($env:RDP_PASSWORD)"
-    $tgUri = "https://api.telegram.org/bot$($env:TG_BOT_TOKEN)/sendMessage"
-    Invoke-RestMethod -Uri $tgUri -Method Post -Body @{ chat_id = $env:TG_CHAT_ID; text = $msg }
+    Invoke-RestMethod -Uri "https://api.telegram.org/bot$($env:TG_BOT_TOKEN)/sendMessage" -Method Post -Body @{ chat_id = $env:TG_CHAT_ID; text = $msg }
 }
 
-# 6. Tunggu 330 menit (5,5 jam)
-Start-Sleep -Seconds (330 * 60)
+# 6. Tunggu 320 menit (5 jam 20 menit) -> Masuk TAHAP 1 Estafet
+Start-Sleep -Seconds (320 * 60)
 
-# 7. Matikan Node & Bedrock agar tidak file-lock, lalu Packing Desktop (termasuk node_modules)
-taskkill /F /IM node.exe /T 2>$null
-taskkill /F /IM bedrock_server.exe /T 2>$null
+New-Item -ItemType Directory -Force -Path "C:\transfer_out\nm_pack\desktop" | Out-Null
+"ready" | Out-File "C:\transfer_out\nm_pack\nm_marker.txt"
+
+Get-ChildItem -Path $desktopPath -Directory -Recurse -Filter "node_modules" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\node_modules\\.*\\node_modules' } | ForEach-Object {
+    $relPath = $_.FullName.Substring($desktopPath.Length)
+    $destPath = "C:\transfer_out\nm_pack\desktop$relPath"
+    robocopy $_.FullName $destPath /E /NFL /NDL /NJH /NJS | Out-Null
+}
+
+tar -cf "C:\transfer_out\node_modules.tar" -C "C:\transfer_out\nm_pack" .
+Start-Process -FilePath "python" -ArgumentList "-m http.server 8888 --bind $tsIP --directory C:\transfer_out" -NoNewWindow
 Start-Sleep -Seconds 3
+$backupHost = "$($tsIP):8888"
 
-New-Item -ItemType Directory -Force -Path "C:\transfer_out\pack" | Out-Null
-robocopy $desktopPath "C:\transfer_out\pack\desktop" /E /XF desktop.ini *.lnk /XD .git __pycache__ | Out-Null
-
-$path1 = "C:\Users\administrator1\AppData\Roaming\NamaAplikasi"
-if (Test-Path $path1) { robocopy $path1 "C:\transfer_out\pack\extra_1" /E /XD Cache "Code Cache" GPUCache | Out-Null }
-
-$path2 = "C:\ProgramData\NamaFolder"
-if (Test-Path $path2) { robocopy $path2 "C:\transfer_out\pack\extra_2" /E | Out-Null }
-
-$items = Get-ChildItem -Path "C:\transfer_out\pack" -Recurse -File
-$backupHost = ""
-
-if ($items.Count -gt 0) {
-    tar -cf "C:\transfer_out\backup.tar" -C "C:\transfer_out\pack" .
-    Start-Process -FilePath "python" -ArgumentList "-m http.server 8888 --bind $tsIP --directory C:\transfer_out" -NoNewWindow
-    Start-Sleep -Seconds 3
-    $backupHost = "$($tsIP):8888"
-}
-
-# 8. Trigger sesi estafet berikutnya
+# Trigger sesi estafet berikutnya sekarang agar VM baru langsung sedot node_modules.tar
 $headers = @{ Authorization = "Bearer $($env:GH_PAT)"; Accept = "application/vnd.github.v3+json" }
 $ghUri = "https://api.github.com/repos/$($env:GITHUB_REPO)/actions/workflows/estafet.yml/dispatches"
 $payload = @{ ref = "main"; inputs = @{ backup_url = $backupHost } } | ConvertTo-Json
 Invoke-RestMethod -Uri $ghUri -Method Post -Headers $headers -Body $payload
 
-Write-Host "Estafet sesi berikutnya telah di-trigger! Backup P2P: $backupHost"
+if (-not [string]::IsNullOrWhiteSpace($env:TG_BOT_TOKEN) -and -not [string]::IsNullOrWhiteSpace($env:TG_CHAT_ID)) {
+    $notif1 = "Estafet Tahap 1 (5j 20m)!`nVM baru menyedot node_modules.tar dari $backupHost.`nScript menyusul 30 menit lagi."
+    Invoke-RestMethod -Uri "https://api.telegram.org/bot$($env:TG_BOT_TOKEN)/sendMessage" -Method Post -Body @{ chat_id = $env:TG_CHAT_ID; text = $notif1 }
+}
+
+# 7. Tunggu 30 menit lagi (Total 350 menit = 5 jam 50 menit) -> Masuk TAHAP 2 Estafet
+Start-Sleep -Seconds (30 * 60)
+
+taskkill /F /IM node.exe /T 2>$null
+Start-Sleep -Seconds 3
+
+New-Item -ItemType Directory -Force -Path "C:\transfer_out\sc_pack\desktop" | Out-Null
+robocopy $desktopPath "C:\transfer_out\sc_pack\desktop" /E /XF desktop.ini *.lnk /XD .git __pycache__ node_modules | Out-Null
+
+# Pack ke .tmp dulu lalu rename ke scripts.tar agar VM baru tidak menyedot file setengah jadi
+tar -cf "C:\transfer_out\scripts.tar.tmp" -C "C:\transfer_out\sc_pack" .
+Rename-Item -Path "C:\transfer_out\scripts.tar.tmp" -NewName "scripts.tar" -Force
 
 if (-not [string]::IsNullOrWhiteSpace($env:TG_BOT_TOKEN) -and -not [string]::IsNullOrWhiteSpace($env:TG_CHAT_ID)) {
-    $tgUri = "https://api.telegram.org/bot$($env:TG_BOT_TOKEN)/sendMessage"
-    $notifText = if ($backupHost -ne "") {
-        "Estafet Sesi Dimulai!`nTransfer P2P: $backupHost`nMenunggu 15 menit untuk sedot backup.tar."
-    } else {
-        "Estafet Sesi Dimulai!`nDesktop kosong, langsung lanjut sesi baru."
-    }
-    Invoke-RestMethod -Uri $tgUri -Method Post -Body @{ chat_id = $env:TG_CHAT_ID; text = $notifText }
+    $notif2 = "Estafet Tahap 2 (5j 50m)!`nscripts.tar (tanpa node_modules) siap disedot VM baru."
+    Invoke-RestMethod -Uri "https://api.telegram.org/bot$($env:TG_BOT_TOKEN)/sendMessage" -Method Post -Body @{ chat_id = $env:TG_CHAT_ID; text = $notif2 }
 }
 
-if ($backupHost -ne "") {
-    Start-Sleep -Seconds (15 * 60)
-}
-
+# Tunggu 5 menit untuk memastikan VM baru selesai menyedot scripts.tar, lalu logout
+Start-Sleep -Seconds (5 * 60)
 & $tsExe logout
