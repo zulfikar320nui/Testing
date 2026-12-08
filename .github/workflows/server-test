@@ -1,0 +1,71 @@
+name: Bore Tunnel Test Server
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'Durasi server nyala (detik)'
+        required: true
+        default: '1800' # Default 30 menit (1800 detik)
+
+jobs:
+  expose-server:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install Bore CLI
+        run: |
+          wget -q https://github.com/ekzhang/bore/releases/download/v0.5.2/bore-v0.5.2-x86_64-unknown-linux-musl.tar.gz
+          tar -xzf bore-v0.5.2-x86_64-unknown-linux-musl.tar.gz
+          sudo mv bore /usr/local/bin/
+          bore --version
+
+      - name: Buat Target Server (Node.js + Live Monitor)
+        run: |
+          cat << 'EOF' > server.js
+          const http = require('http');
+          let totalReq = 0;
+          let reqPerSec = 0;
+
+          const server = http.createServer((req, res) => {
+            totalReq++;
+            reqPerSec++;
+            res.writeHead(200, { 'Content-Type': 'text/plain' });
+            res.end(`OK | Total Request: ${totalReq}\n`);
+          });
+
+          // Monitor traffic masuk tiap 2 detik di log GitHub Actions
+          setInterval(() => {
+            if (reqPerSec > 0) {
+              console.log(`[TRAFFIC] ${reqPerSec / 2} req/detik | Total masuk: ${totalReq}`);
+              reqPerSec = 0;
+            }
+          }, 2000);
+
+          server.listen(8080, '127.0.0.1', () => {
+            console.log('Server lokal siap di 127.0.0.1:8080');
+          });
+          EOF
+
+      - name: Jalankan Server & Tunnel Bore.pub
+        run: |
+          # Jalankan server target di background
+          node server.js &
+          sleep 2
+
+          # Jalankan bore tunnel di background dan simpan output-nya ke file log
+          bore local 8080 --to bore.pub > bore.log 2>&1 &
+          
+          # Tunggu sebentar sampai dapet port dari bore.pub
+          sleep 4
+
+          # Ekstrak dan tampilkan alamat bore.pub dengan jelas di log
+          echo "======================================================"
+          echo "🚀 SERVER SUDAH ONLINE! SILAKAN AKSES KE ALAMAT INI:"
+          grep -oE "bore\.pub:[0-9]+" bore.log | head -n 1 | awk '{print "👉 http://" $1}'
+          echo "======================================================"
+          cat bore.log
+
+          # Tahan VM tetap nyala sesuai durasi input biar bisa di-test
+          echo "Menahan server tetap nyala selama ${{ github.event.inputs.duration }} detik..."
+          sleep ${{ github.event.inputs.duration }}
